@@ -5,6 +5,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+from apparmor_setup import prepare_apparmor
 
 
 def configure_runtime(prefix, target, put, php):
@@ -19,8 +20,7 @@ def configure_runtime(prefix, target, put, php):
     enabled = target('/sys/module/apparmor/parameters/enabled')
     confined = enabled.is_file() and enabled.read_text().strip().upper() == 'Y' and (scoped_apache or any(p.is_file() for p in native_profiles))
     if confined:
-        if not shutil.which('aa-exec') or not shutil.which('apparmor_parser'):
-            raise RuntimeError('AppArmor ativo, mas faltam aa-exec ou apparmor_parser.')
+        aa_exec, parser = prepare_apparmor(prefix, target, put)
         php_tree = str(pathlib.Path(php).parent.parent)
         profile = '''#include <tunables/global>
 profile mka-backup-telegram flags=(attach_disconnected) {
@@ -92,6 +92,15 @@ profile mka-backup-telegram flags=(attach_disconnected) {
             content = re.sub(pattern, lambda _: hat.rstrip(), original, flags=re.S) if begin in original else original.rstrip() + '\n\n' + hat
             put('/etc/apparmor.d/local/usr.sbin.apache2', content.encode())
             original = apache_main.read_text()
+            # Permit only graceful maintenance signals to a master started before profiles were loaded.
+            reload_rule = 'signal (send) set=(usr1) peer=unconfined,'
+            if reload_rule not in original:
+                position = original.find('{', original.find('profile apache2'))
+                if position >= 0:
+                    # The attachment can contain {bin,sbin}; insert after the flags block.
+                    position = original.find('{', original.find('flags=')) if 'flags=' in original else original.find('\n', position)
+                    original = original[:position+1]+'\n  '+reload_rule+'\n'+original[position+1:]
+                    put('/etc/apparmor.d/usr.sbin.apache2', original.encode(), apache_main.stat().st_mode & 0o777)
             include_local = '#include <local/usr.sbin.apache2>'
             if include_local not in original:
                 pos = original.rfind('}')
@@ -111,13 +120,13 @@ profile mka-backup-telegram flags=(attach_disconnected) {
         if scoped_apache:
             profiles.append(apache_main)
         for path in profiles:
-            subprocess.run(['apparmor_parser', '-Q', str(path)], check=True, stdout=subprocess.DEVNULL)
+            subprocess.run([parser, '-Q', str(path)], check=True, stdout=subprocess.DEVNULL)
         if prefix == pathlib.Path('/'):
             if scoped_apache:
                 subprocess.run(['apache2ctl', 'configtest'], check=True)
             for path in profiles:
-                subprocess.run(['apparmor_parser', '-r', str(path)], check=True, stdout=subprocess.DEVNULL)
-        command = ['/usr/bin/aa-exec', '-p', 'mka-backup-telegram', '--', php, '-d', 'opcache.enable_cli=0', '-d', 'pcre.jit=0', service]
+                subprocess.run([parser, '-r', str(path)], check=True, stdout=subprocess.DEVNULL)
+        command = [aa_exec, '-p', 'mka-backup-telegram', '--', php, '-d', 'opcache.enable_cli=0', '-d', 'pcre.jit=0', service]
     # Public runtime metadata contains only fixed command paths, never credentials.
     put('/usr/local/lib/mka-backup-telegram/command.json', json.dumps(command).encode())
     rule = 'www-data ALL=(root) NOPASSWD: ' + ' '.join(command) + '\n'
