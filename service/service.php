@@ -9,11 +9,58 @@ const STATE = '/var/lib/mka-backup-telegram';
 function readj($name, $default=[]) { $v=json_decode(@file_get_contents(STATE.'/'.$name),true); return is_array($v)?$v:$default; }
 function writej($name,$v) { $p=STATE.'/'.$name; $t=$p.'.tmp'; if(file_put_contents($t,json_encode($v,JSON_UNESCAPED_UNICODE),LOCK_EX)===false) throw new Exception('Falha ao salvar configuração.'); chmod($t,0600); rename($t,$p); }
 function latest() { $files=[]; foreach(glob('/opt/mk-auth/bckp/*') as $p) if(is_file($p)&&!is_link($p)) $files[]=$p; usort($files,function($a,$b){return filemtime($b)<=>filemtime($a);}); return $files?$files[0]:null; }
-function api($c,$method,$data=[]) {
+function api($c,$method,$data=[],$progress=[]) {
  $h=curl_init('https://api.telegram.org/bot'.$c['token'].'/'.$method);
- curl_setopt_array($h,[CURLOPT_NOPROGRESS=>false,CURLOPT_PROGRESSFUNCTION=>function($h,$dt,$dn,$ut,$un)use($method){static $last=0;if($method==='sendDocument'&&microtime(true)-$last>0.8){$last=microtime(true);writej('progress.json',['percent'=>$ut>0?min(99,(int)floor($un/$ut*100)):0,'phase'=>$ut>0&&$un>=$ut?'Aguardando confirmação…':'Enviando arquivo…','updated'=>time()]);}return 0;},CURLOPT_POST=>true,CURLOPT_POSTFIELDS=>($method==='sendDocument'?$data:http_build_query($data)),CURLOPT_RETURNTRANSFER=>true,CURLOPT_CONNECTTIMEOUT=>15,CURLOPT_TIMEOUT=>$method==='sendDocument'?600:30]);
+ curl_setopt_array($h,[CURLOPT_NOPROGRESS=>false,CURLOPT_PROGRESSFUNCTION=>function($h,$dt,$dn,$ut,$un)use($method,$progress){static $last=0;if($method==='sendDocument'&&microtime(true)-$last>0.8){$last=microtime(true);writej('progress.json',['percent'=>$ut>0?min(99,(int)floor((($progress['done']??0)+($progress['bytes']??$ut)*min(1,$un/$ut))/($progress['total']??$ut)*99)):0,'phase'=>$ut>0&&$un>=$ut?'Aguardando confirmação…':($progress['phase']??'Enviando arquivo…'),'updated'=>time()]);}return 0;},CURLOPT_POST=>true,CURLOPT_POSTFIELDS=>($method==='sendDocument'?$data:http_build_query($data)),CURLOPT_RETURNTRANSFER=>true,CURLOPT_CONNECTTIMEOUT=>15,CURLOPT_TIMEOUT=>$method==='sendDocument'?600:30]);
  $raw=curl_exec($h);$code=curl_getinfo($h,CURLINFO_HTTP_CODE);curl_close($h);$r=is_string($raw)?json_decode($raw,true):null;
  if(!is_array($r)||empty($r['ok'])) { $msg=$code===401?'Token inválido.':($code===403?'O bot não tem permissão neste chat.':($code===413?'Backup acima do limite de envio.':($code===429?'Telegram limitou os envios. Aguarde e tente novamente.':'Falha na comunicação com o Telegram. Confira token, Chat ID e acesso do bot.'))); throw new Exception($msg); } return $r['result'];
+}
+// One private temporary part at a time. Original backups are never changed.
+function sendBackup($c,$p,$limit=49000000) {
+ $source=fopen($p,'rb');if(!$source)throw new Exception('Não foi possível abrir o backup.');
+ $tmp=null;$sent=0;$count=0;
+ try {
+  if(!flock($source,LOCK_SH|LOCK_NB))throw new Exception('O backup está em uso. Tente novamente.');
+  $before=fstat($source);$size=$before['size'];if($size<=0)throw new Exception('O arquivo de backup está vazio.');
+  $count=(int)ceil($size/$limit);
+  $caption='💾 MK-AUTH: '.$c['name']."\n📦 Backup: ".basename($p)."\n🕐 Gerado: ".date('d/m/Y H:i:s',$before['mtime'])."\n📤 Enviado: ".date('d/m/Y H:i:s');
+  if($count===1){api($c,'sendDocument',['chat_id'=>$c['chat'],'document'=>new CURLFile($p),'caption'=>$caption]);return 'Backup '.basename($p).' enviado com sucesso.';}
+  // A unique batch prevents mixing parts from different attempts of the same backup.
+  $batch='backup-'.date('Ymd-His').'-'.bin2hex(random_bytes(4));
+  $hash=hash_init('sha256');$done=0;
+  // Remove only our abandoned temporary parts from interrupted runs (global job lock held).
+  foreach(glob(STATE.'/upload-*.tmp') as $old)if(!is_link($old)&&is_file($old))@unlink($old);
+  $tmp=STATE.'/upload-'.bin2hex(random_bytes(12)).'.tmp';
+  register_shutdown_function(function()use($tmp){if(is_file($tmp))@unlink($tmp);});
+  for($i=1;$i<=$count;$i++){
+   $bytes=min($limit,$size-$done);$phase='Enviando parte '.$i.' de '.$count.'…';
+   writej('progress.json',['percent'=>(int)floor($done/$size*99),'phase'=>'Preparando parte '.$i.' de '.$count.'…','updated'=>time()]);
+   $part=fopen($tmp,'wb');if(!$part)throw new Exception('Sem espaço ou permissão para preparar a parte.');chmod($tmp,0600);
+   try {
+    $remaining=$bytes;
+    while($remaining>0){$block=fread($source,min(1048576,$remaining));if($block===false||$block==='')throw new Exception('Falha ao ler o backup.');
+     hash_update($hash,$block);$length=strlen($block);$offset=0;
+     while($offset<$length){$written=fwrite($part,substr($block,$offset));if($written===false||$written===0)throw new Exception('Sem espaço para preparar a parte.');$offset+=$written;}
+     $remaining-=$length;
+    }
+   } finally {fclose($part);}
+   $partName=$batch.'.part'.sprintf('%06d',$i);
+   api($c,'sendDocument',['chat_id'=>$c['chat'],'document'=>new CURLFile($tmp,'application/octet-stream',$partName),'caption'=>$caption."\nParte ".$i.' de '.$count."\nLote: ".$batch."\nJunte todas as partes antes de restaurar. Aguarde a confirmação final do lote."],['done'=>$done,'bytes'=>$bytes,'total'=>$size,'phase'=>$phase]);
+   $sent++;$done+=$bytes;unlink($tmp);
+  }
+  clearstatcache(true,$p);$after=stat($p);
+  if(!$after||$before['size']!==$after['size']||$before['mtime']!==$after['mtime']||$before['ino']!==$after['ino'])throw new Exception('O backup mudou durante o envio. Descarte este lote e tente novamente.');
+  $digest=hash_final($hash);
+  // The manifest is delivered only after every part has been acknowledged.
+  $guide="LOTE COMPLETO: ".$batch."\nBackup original: ".basename($p)."\nPartes: ".$count."\nBytes: ".$size."\nSHA-256 do arquivo reunido: ".$digest."\n\nBaixe TODAS as partes deste lote na mesma pasta vazia, sem renomear.\nLinux (nessa pasta):\ncat ".$batch.".part* > backup-restaurar.maz\nsha256sum backup-restaurar.maz\n\nWindows (Prompt de Comando, nessa pasta):\ncopy /b ".$batch.".part* backup-restaurar.maz\ncertutil -hashfile backup-restaurar.maz SHA256\n\nConfira o total de partes e compare o SHA-256 com o valor acima. Só restaure backup-restaurar.maz se forem iguais. As partes isoladas não são restauráveis. Não misture lotes. A conferência não substitui uma restauração de teste.\n";
+  if(file_put_contents($tmp,$guide)===false)throw new Exception('Falha ao preparar instruções de restauração.');chmod($tmp,0600);
+  writej('progress.json',['percent'=>99,'phase'=>'Enviando instruções e SHA-256…','updated'=>time()]);
+  api($c,'sendDocument',['chat_id'=>$c['chat'],'document'=>new CURLFile($tmp,'text/plain',$batch.'-RESTAURAR.txt'),'caption'=>'Lote completo: '.$count.' partes. Leia as instruções e confira o SHA-256 antes de restaurar.'],['done'=>$size,'bytes'=>0,'total'=>$size,'phase'=>'Enviando instruções…']);
+  return 'Backup '.basename($p).' enviado com sucesso em '.$count.' partes. Lote: '.$batch.'. Instruções e SHA-256 enviados ao chat.';
+ } catch(Throwable $e){
+  if($count>1)throw new Exception('Lote não concluído ('.$sent.' de '.$count.' partes confirmadas). Descarte as partes deste envio e repita. '.$e->getMessage());
+  throw $e;
+ } finally {if($tmp!==null&&is_file($tmp))@unlink($tmp);fclose($source);}
 }
 $a=isset($argv[1])&&$argv[1]==='tick'?['action'=>'tick']:json_decode(stream_get_contents(STDIN,8193),true);
 $c=readj('config.json');$action=is_array($a)?($a['action']??''):'';
@@ -67,6 +114,12 @@ try {
  if($action==='tick') { $run=readj('schedule.json');$today=date('Y-m-d');if(empty($c['enabled'])||date('H:i')<($c['time']??'06:30')||($run['date']??'')===$today)exit; writej('schedule.json',['date'=>$today]); }
  if(empty($c['token'])||empty($c['chat']))throw new Exception('Salve o token e o Chat ID primeiro.');
  if($action==='test') { $bot=api($c,'getMe'); api($c,'getChat',['chat_id'=>$c['chat']]);api($c,'sendMessage',['chat_id'=>$c['chat'],'text'=>'✅ Integração de backup MK-AUTH validada: '.$c['name']]);$message='Integração validada e mensagem recebida pelo chat. Bot: @'.($bot['username']??''); }
- else { writej('progress.json',['percent'=>0,'phase'=>'Preparando envio…','updated'=>time()]);$p=latest();if(!$p)throw new Exception('Nenhum backup encontrado em /opt/mk-auth/bckp.');if(time()-filemtime($p)<120)throw new Exception('O backup é muito recente e pode estar sendo gerado. Aguarde dois minutos.');if(filesize($p)>50*1024*1024)throw new Exception('O backup ultrapassa 50 MB, limite adotado para a API do Telegram.');if(filesize($p)===0)throw new Exception('O arquivo de backup está vazio.');$size=filesize($p);$mtime=filemtime($p);$caption='💾 MK-AUTH: '.$c['name']."\n📦 Backup: ".basename($p)."\n🕐 Gerado: ".date('d/m/Y H:i:s',$mtime)."\n📤 Enviado: ".date('d/m/Y H:i:s'); api($c,'sendDocument',['chat_id'=>$c['chat'],'document'=>new CURLFile($p),'caption'=>$caption]);$message='Backup '.basename($p).' enviado com sucesso.'; }
+ else {
+  writej('progress.json',['percent'=>0,'phase'=>'Preparando envio…','updated'=>time()]);
+  $p=latest();if(!$p)throw new Exception('Nenhum backup encontrado em /opt/mk-auth/bckp.');
+  if(time()-filemtime($p)<120)throw new Exception('O backup é muito recente e pode estar sendo gerado. Aguarde dois minutos.');
+  $message=sendBackup($c,$p);
+ }
+
  $history=readj('history.json');array_unshift($history,['date'=>date('d/m/Y H:i:s'),'action'=>$action,'ok'=>true,'message'=>$message]);writej('history.json',array_slice($history,0,100));echo json_encode(['ok'=>true,'message'=>$message]);
 } catch(Throwable $e) { $message=$e instanceof Exception?$e->getMessage():'Falha interna na operação.';if(!in_array($action,['status','save','discover','reveal'],true)){$h=readj('history.json');array_unshift($h,['date'=>date('d/m/Y H:i:s'),'action'=>$action,'ok'=>false,'message'=>$message]);writej('history.json',array_slice($h,0,100));} echo json_encode(['ok'=>false,'message'=>$message]);exit(1); }

@@ -54,7 +54,7 @@ O token salvo não é enviado no carregamento da página nem na consulta de stat
 
 O teste executa `bzip2 -t` no arquivo mais recente e calcula seu SHA-256. Detecta problemas na compressão e recusa arquivos que mudaram durante o teste. **Não valida a possibilidade de restaurar o banco, a completude dos dados nem backups criptografados internamente.** Uma restauração em ambiente separado é necessária para essa validação.
 
-O addon envia arquivos já gerados pelo MK-AUTH; ele não cria backups. O envio via API pública do Telegram fica limitado a 50 MB. Arquivos vazios ou criados há menos de dois minutos são recusados. Há trava para impedir operações simultâneas; erros agendados ficam no histórico e podem ser reenviados manualmente.
+O addon envia arquivos já gerados pelo MK-AUTH; ele não cria backups. Backups acima de 49.000.000 bytes são divididos automaticamente em partes numeradas de até 49 MB. Cada tentativa tem um identificador de lote exclusivo. Uma única parte temporária é mantida no diretório privado e removida após uso; uma interrupção abrupta pode deixá-la até o próximo envio dividido. O arquivo original permanece intacto. O envio só é concluído após todas as partes e o guia de restauração com SHA-256 serem confirmados. Em caso de falha, descarte o lote incompleto e repita. Baixe todas as partes do mesmo lote, reúna conforme as instruções Linux/Windows enviadas e compare o SHA-256 antes de restaurar. Arquivos vazios ou criados há menos de dois minutos são recusados. Há trava para impedir operações simultâneas; erros agendados ficam no histórico e podem ser reenviados manualmente.
 
 ## Arquivos e retenção
 
@@ -66,11 +66,11 @@ O addon envia arquivos já gerados pelo MK-AUTH; ele não cria backups. O envio 
 | `/etc/sudoers.d/mka-backup-telegram` | Autoriza somente o comando fixo do serviço (também no bloco gerenciado de `/etc/sudoers`) |
 | `/etc/cron.d/mka-backup-telegram` | Verifica a execução diária a cada minuto |
 
-Configuração e histórico ficam fora da pasta pública, com arquivos `600` em diretório `700`. O instalador conserva **5 snapshots** de instalação sob `install-backups`, com índice `rollback.json`; só esses snapshots próprios são elegíveis para retenção. Não remove backups `.maz`, nem modifica dados ou logs do RADIUS/MySQL. O serviço não mantém cópias locais adicionais dos backups.
+Configuração e histórico ficam fora da pasta pública, com arquivos `600` em diretório `700`. O instalador conserva **5 snapshots** de instalação sob `install-backups`, com índice `rollback.json`; só esses snapshots próprios são elegíveis para retenção. Não remove backups `.maz`, nem modifica dados ou logs do RADIUS/MySQL. O serviço não mantém cópias permanentes adicionais dos backups; usa uma parte temporária por vez nos envios divididos.
 
 ## Validação e origem
 
-A versão 1.5.4 foi preparada a partir do addon usado no Visual Net. Os testes de instalação usam uma árvore temporária isolada; não acionam envio nem restauração. Credenciais, configurações e arquivos de backup de produção não são distribuídos.
+A versão 1.6.0 foi preparada a partir do addon usado no Visual Net. Os testes de instalação usam uma árvore temporária isolada; não acionam envio nem restauração. Credenciais, configurações e arquivos de backup de produção não são distribuídos.
 
 ## Confirmação para visualizar o token
 
@@ -110,3 +110,15 @@ Quando necessário, monta securityfs e registra a montagem para os próximos boo
 A instalação de dependências e a montagem da interface do kernel são pré-requisitos do sistema e permanecem se uma etapa posterior falhar; os arquivos gerenciados pelo addon continuam protegidos pelo mecanismo de rollback.
 
 O bootstrap da main baixa o pacote atual da propria main; nao depende da criacao de uma tag para disponibilizar estas correcoes.
+
+### Envio em partes — v1.6.0
+
+Divisão automática para envio manual e agendado, sem alterar o `.maz` original. O modal informa a parte atual e o progresso acumulado. Os nomes de partes incluem lote único e sequência de seis dígitos. O guia final contém quantidade de partes, tamanho, SHA-256 e comandos Linux/Windows para reunir. Falha em qualquer parte ou no guia final marca o lote como incompleto. Não há repetição automática de envios.
+
+Validação local: testes com transporte Telegram simulado cobrem arquivo único, limites exatos, duas ou mais partes, reunião byte a byte, hash, preservação do original e limpeza após falha de parte ou do guia. Não foi realizado envio real ao Telegram nesta alteração.
+
+### Envio em partes — v1.6.0
+
+Divisão automática para envio manual e agendado, sem alterar o `.maz` original. O modal informa a parte atual e o progresso acumulado. Os nomes de partes incluem lote único e sequência de seis dígitos. O guia final contém quantidade de partes, tamanho, SHA-256 e comandos Linux/Windows para reunir. Falha em qualquer parte ou no guia final marca o lote como incompleto. Não há repetição automática de envios.
+
+Validação local: testes com transporte Telegram simulado cobrem arquivo único, limites exatos, duas ou mais partes, reunião byte a byte, hash, preservação do original e limpeza após falha de parte ou do guia. Não foi realizado envio real ao Telegram nesta alteração.
