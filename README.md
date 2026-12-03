@@ -122,3 +122,13 @@ Validação local: testes com transporte Telegram simulado cobrem arquivo único
 Divisão automática para envio manual e agendado, sem alterar o `.maz` original. O modal informa a parte atual e o progresso acumulado. Os nomes de partes incluem lote único e sequência de seis dígitos. O guia final contém quantidade de partes, tamanho, SHA-256 e comandos Linux/Windows para reunir. Falha em qualquer parte ou no guia final marca o lote como incompleto. Não há repetição automática de envios.
 
 Validação local: testes com transporte Telegram simulado cobrem arquivo único, limites exatos, duas ou mais partes, reunião byte a byte, hash, preservação do original e limpeza após falha de parte ou do guia. Não foi realizado envio real ao Telegram nesta alteração.
+
+### Correção v1.6.1
+
+Permite a trava de leitura (`rk`) nos backups no perfil próprio do AppArmor, necessária ao envio em partes. Não concede escrita nos backups. Distingue conflito real de trava de falha de permissão.
+
+### Envio em partes — v1.6.1
+
+Divisão automática para envio manual e agendado, sem alterar o `.maz` original. O modal informa a parte atual e o progresso acumulado. Os nomes de partes incluem lote único e sequência de seis dígitos. O guia final contém quantidade de partes, tamanho, SHA-256 e comandos Linux/Windows para reunir. Falha em qualquer parte ou no guia final marca o lote como incompleto. Não há repetição automática de envios.
+
+Validação local: testes com transporte Telegram simulado cobrem arquivo único, limites exatos, duas ou mais partes, reunião byte a byte, hash, preservação do original e limpeza após falha de parte ou do guia. Não foi realizado envio real ao Telegram nesta alteração.

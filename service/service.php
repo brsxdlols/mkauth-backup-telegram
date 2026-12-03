@@ -20,7 +20,8 @@ function sendBackup($c,$p,$limit=49000000) {
  $source=fopen($p,'rb');if(!$source)throw new Exception('Não foi possível abrir o backup.');
  $tmp=null;$sent=0;$count=0;
  try {
-  if(!flock($source,LOCK_SH|LOCK_NB))throw new Exception('O backup está em uso. Tente novamente.');
+  $wouldBlock=0;
+  if(!flock($source,LOCK_SH|LOCK_NB,$wouldBlock))throw new Exception($wouldBlock?'O backup está em uso. Tente novamente.':'Não foi possível obter a trava de leitura do backup. Atualize o addon para aplicar as permissões do AppArmor.');
   $before=fstat($source);$size=$before['size'];if($size<=0)throw new Exception('O arquivo de backup está vazio.');
   $count=(int)ceil($size/$limit);
   $caption='💾 MK-AUTH: '.$c['name']."\n📦 Backup: ".basename($p)."\n🕐 Gerado: ".date('d/m/Y H:i:s',$before['mtime'])."\n📤 Enviado: ".date('d/m/Y H:i:s');

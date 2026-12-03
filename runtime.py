@@ -1,4 +1,4 @@
-"""Configura comando fixo e confinamento do serviço sem trocar o PHP do sistema."""
+"""Configura comando fixo e confinamento do serviÃ§o sem trocar o PHP do sistema."""
 import json
 import pathlib
 import re
@@ -11,7 +11,7 @@ from apparmor_setup import prepare_apparmor
 def configure_runtime(prefix, target, put, php):
     php = str(pathlib.Path(php).resolve())
     if not re.match(r'^/[-./A-Za-z0-9_]+$', php):
-        raise RuntimeError('Caminho do PHP não suportado.')
+        raise RuntimeError('Caminho do PHP nÃ£o suportado.')
     service = '/usr/local/lib/mka-backup-telegram/service.php'
     command = [php, service]
     native_profiles = [target('/etc/apparmor.d/' + name) for name in ['sistema.php-admin', 'sistema.php-central']]
@@ -52,7 +52,7 @@ profile mka-backup-telegram flags=(attach_disconnected) {
  /var/lib/mka-backup-telegram/ rw,
  /var/lib/mka-backup-telegram/** rwk,
  /opt/mk-auth/bckp/ r,
- /opt/mk-auth/bckp/* r,
+ /opt/mk-auth/bckp/* rk,
 }
 '''.replace('PHP_TREE', php_tree).replace('PHP_EXEC', php)
         put('/etc/apparmor.d/mka-backup-telegram', profile.encode())
@@ -65,7 +65,7 @@ profile mka-backup-telegram flags=(attach_disconnected) {
             if include not in original:
                 pos = original.rfind('}')
                 if pos < 0:
-                    raise RuntimeError('Perfil AppArmor nativo não reconhecido: ' + path.name)
+                    raise RuntimeError('Perfil AppArmor nativo nÃ£o reconhecido: ' + path.name)
                 updated = original[:pos] + '  ' + include + '\n' + original[pos:]
                 put('/etc/apparmor.d/' + path.name, updated.encode(), path.stat().st_mode & 0o777)
         if scoped_apache:
@@ -133,7 +133,7 @@ profile mka-backup-telegram flags=(attach_disconnected) {
     # Keep a managed rule in the main file: some MK-AUTH jobs rebuild sudoers.d.
     sudoers = target('/etc/sudoers')
     if not sudoers.is_file():
-        raise RuntimeError('/etc/sudoers não encontrado.')
+        raise RuntimeError('/etc/sudoers nÃ£o encontrado.')
     original = sudoers.read_text()
     begin, end = '# MKA-BACKUP-TELEGRAM-BEGIN', '# MKA-BACKUP-TELEGRAM-END'
     block = begin + '\n' + rule + end
